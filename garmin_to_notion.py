@@ -23,12 +23,32 @@ TXT = ["Statut VFC", "Niveau disposition"]
 def login():
     tokdir = pathlib.Path.home() / ".garminconnect"
     tokdir.mkdir(exist_ok=True)
-    blob = os.environ.get("GARMIN_TOKENS", "").strip()
+    blob = "".join(os.environ.get("GARMIN_TOKENS", "").split())  # enleve retours a la ligne/espaces
+    print(f"[diag] secret GARMIN_TOKENS : {len(blob)} caracteres")
     if "|" in blob:
         name, b64 = blob.split("|", 1)
-        (tokdir / name).write_bytes(base64.b64decode(b64))
-    g = Garmin(os.environ.get("GARMIN_EMAIL"), os.environ.get("GARMIN_PASSWORD"))
-    g.login(str(tokdir))
+        raw = base64.b64decode(b64 + "=" * (-len(b64) % 4))
+        (tokdir / name).write_bytes(raw)
+        try:
+            import json
+            data = json.loads(raw)
+            keys = list(data.keys()) if isinstance(data, dict) else type(data).__name__
+            print(f"[diag] jeton {name} : {len(raw)} octets, JSON valide, cles : {keys}")
+        except Exception as e:
+            print(f"[diag] jeton {name} : JSON INVALIDE ({e}) -> le secret a ete mal copie")
+    else:
+        print("[diag] pas de '|' dans le secret -> il est vide ou mal copie")
+    email = os.environ.get("GARMIN_EMAIL") or None
+    pwd = os.environ.get("GARMIN_PASSWORD") or None
+    g = Garmin(email, pwd)
+    try:
+        g.login(str(tokdir))
+    except Exception as e:
+        print(f"[diag] connexion Garmin refusee : {type(e).__name__}: {e}")
+        if not email:
+            print("[diag] le jeton n'a pas ete accepte et il n'y a pas d'email/mot de passe de secours")
+        raise
+    print("[diag] connexion Garmin OK")
     return g
 
 
