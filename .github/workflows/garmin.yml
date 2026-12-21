@@ -28,3 +28,4 @@ jobs:
           NOTION_TOKEN: ${{ secrets.NOTION_TOKEN }}
           NOTION_DATABASE_ID: ${{ secrets.NOTION_DATABASE_ID }}
           DAYS: ${{ github.event.inputs.days || '2' }}
+          TZ: America/Mexico_City
