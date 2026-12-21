@@ -1,0 +1,130 @@
+"""Recupere les donnees de recuperation Garmin et les ecrit dans une base Notion.
+Variables d'environnement : GARMIN_TOKENS (de get_tokens.py), NOTION_TOKEN,
+NOTION_DATABASE_ID, et en option GARMIN_EMAIL / GARMIN_PASSWORD et DAYS."""
+import base64, datetime as dt, os, pathlib, sys, traceback
+import requests
+from garminconnect import Garmin
+
+NOTION = "https://api.notion.com/v1"
+HEAD = {
+    "Authorization": f"Bearer {os.environ['NOTION_TOKEN']}",
+    "Notion-Version": "2022-06-28",
+    "Content-Type": "application/json",
+}
+DB = os.environ["NOTION_DATABASE_ID"].replace("-", "").strip()
+
+# Colonnes de la base (creees automatiquement si absentes)
+NUM = ["VFC nuit (ms)", "VFC 7 j (ms)", "FC repos", "Score sommeil",
+       "Sommeil (h)", "Profond (min)", "Paradoxal (min)", "Eveils (min)",
+       "Body Battery reveil", "Disposition", "Respiration nuit", "Stress moyen"]
+TXT = ["Statut VFC", "Niveau disposition"]
+
+
+def login():
+    tokdir = pathlib.Path.home() / ".garminconnect"
+    tokdir.mkdir(exist_ok=True)
+    blob = os.environ.get("GARMIN_TOKENS", "").strip()
+    if "|" in blob:
+        name, b64 = blob.split("|", 1)
+        (tokdir / name).write_bytes(base64.b64decode(b64))
+    g = Garmin(os.environ.get("GARMIN_EMAIL"), os.environ.get("GARMIN_PASSWORD"))
+    g.login(str(tokdir))
+    return g
+
+
+def safe(f, *a):
+    try:
+        return f(*a)
+    except Exception as e:
+        print(f"  ! {getattr(f, '__name__', f)}: {e}")
+        return None
+
+
+def dig(d, *keys):
+    for k in keys:
+        if isinstance(d, list):
+            d = d[0] if d else None
+        if not isinstance(d, dict):
+            return None
+        d = d.get(k)
+    return d
+
+
+def collect(g, day):
+    s = day.isoformat()
+    hrv = safe(g.get_hrv_data, s) or {}
+    sleep = safe(g.get_sleep_data, s) or {}
+    stats = safe(g.get_stats, s) or {}
+    ready = safe(g.get_training_readiness, s)
+    sl = sleep.get("dailySleepDTO") or {}
+    secs = lambda k: (sl.get(k) or 0) / 60
+    row = {
+        "VFC nuit (ms)": dig(hrv, "hrvSummary", "lastNightAvg"),
+        "VFC 7 j (ms)": dig(hrv, "hrvSummary", "weeklyAvg"),
+        "Statut VFC": dig(hrv, "hrvSummary", "status"),
+        "FC repos": stats.get("restingHeartRate") or sleep.get("restingHeartRate"),
+        "Score sommeil": dig(sl, "sleepScores", "overall", "value"),
+        "Sommeil (h)": round(secs("sleepTimeSeconds") / 60, 2) if sl.get("sleepTimeSeconds") else None,
+        "Profond (min)": round(secs("deepSleepSeconds")) if sl.get("deepSleepSeconds") else None,
+        "Paradoxal (min)": round(secs("remSleepSeconds")) if sl.get("remSleepSeconds") else None,
+        "Eveils (min)": round(secs("awakeSleepSeconds")) if sl.get("awakeSleepSeconds") is not None else None,
+        "Body Battery reveil": stats.get("bodyBatteryAtWakeTime") or stats.get("bodyBatteryHighestValue"),
+        "Disposition": dig(ready, "score"),
+        "Niveau disposition": dig(ready, "level"),
+        "Respiration nuit": sl.get("averageRespirationValue"),
+        "Stress moyen": stats.get("averageStressLevel"),
+    }
+    return {k: v for k, v in row.items() if v not in (None, "", -1, -2)}
+
+
+def ensure_columns():
+    props = {n: {"number": {}} for n in NUM}
+    props.update({n: {"rich_text": {}} for n in TXT})
+    props["Date"] = {"date": {}}
+    r = requests.patch(f"{NOTION}/databases/{DB}", headers=HEAD, json={"properties": props})
+    r.raise_for_status()
+    title = next(k for k, v in r.json()["properties"].items() if v["type"] == "title")
+    return title
+
+
+def upsert(title, day, row):
+    props = {title: {"title": [{"text": {"content": day.isoformat()}}]},
+             "Date": {"date": {"start": day.isoformat()}}}
+    for k, v in row.items():
+        props[k] = {"number": float(v)} if k in NUM else {"rich_text": [{"text": {"content": str(v)}}]}
+    q = requests.post(f"{NOTION}/databases/{DB}/query", headers=HEAD,
+                      json={"filter": {"property": "Date", "date": {"equals": day.isoformat()}}})
+    q.raise_for_status()
+    hits = q.json()["results"]
+    if hits:
+        r = requests.patch(f"{NOTION}/pages/{hits[0]['id']}", headers=HEAD, json={"properties": props})
+    else:
+        r = requests.post(f"{NOTION}/pages", headers=HEAD,
+                          json={"parent": {"database_id": DB}, "properties": props})
+    r.raise_for_status()
+
+
+def main():
+    g = login()
+    title = ensure_columns()
+    days = int(os.environ.get("DAYS", "2"))
+    today = dt.date.today()
+    ok = 0
+    for i in range(days):
+        day = today - dt.timedelta(days=i)
+        row = collect(g, day)
+        print(day, row)
+        if row:
+            upsert(title, day, row)
+            ok += 1
+    print(f"Termine : {ok} jour(s) ecrit(s) dans Notion.")
+    if ok == 0:
+        sys.exit("Aucune donnee recuperee.")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception:
+        traceback.print_exc()
+        sys.exit(1)
