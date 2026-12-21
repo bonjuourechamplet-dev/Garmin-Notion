@@ -6,8 +6,9 @@ import requests
 from garminconnect import Garmin
 
 NOTION = "https://api.notion.com/v1"
+NOTION_TOKEN = os.environ["NOTION_TOKEN"].strip().strip('"').strip("'")
 HEAD = {
-    "Authorization": f"Bearer {os.environ['NOTION_TOKEN']}",
+    "Authorization": "Bearer " + NOTION_TOKEN,
     "Notion-Version": "2022-06-28",
     "Content-Type": "application/json",
 }
@@ -16,8 +17,10 @@ DB = os.environ["NOTION_DATABASE_ID"].replace("-", "").strip()
 # Colonnes de la base (creees automatiquement si absentes)
 NUM = ["VFC nuit (ms)", "VFC 7 j (ms)", "FC repos", "Score sommeil",
        "Sommeil (h)", "Profond (min)", "Paradoxal (min)", "Eveils (min)",
-       "Body Battery reveil", "Disposition", "Respiration nuit", "Stress moyen"]
-TXT = ["Statut VFC", "Niveau disposition"]
+       "Body Battery reveil", "Disposition", "Respiration nuit", "Stress moyen",
+       "SpO2 nuit (%)", "SpO2 min (%)", "VO2max", "Charge aigue", "Charge chronique",
+       "Ratio charge"]
+TXT = ["Statut VFC", "Niveau disposition", "Statut entrainement"]
 
 
 def login():
@@ -70,6 +73,30 @@ def dig(d, *keys):
     return d
 
 
+def find(obj, key, depth=0):
+    """Cherche une cle n'importe ou dans une reponse Garmin imbriquee."""
+    if depth > 8 or obj is None:
+        return None
+    if isinstance(obj, dict):
+        if obj.get(key) not in (None, ""):
+            return obj[key]
+        for v in obj.values():
+            r = find(v, key, depth + 1)
+            if r not in (None, ""):
+                return r
+    elif isinstance(obj, list):
+        for v in obj:
+            r = find(v, key, depth + 1)
+            if r not in (None, ""):
+                return r
+    return None
+
+
+def call(g, name, *a):
+    f = getattr(g, name, None)
+    return safe(f, *a) if f else None
+
+
 def collect(g, day):
     s = day.isoformat()
     hrv = safe(g.get_hrv_data, s) or {}
@@ -94,6 +121,24 @@ def collect(g, day):
         "Respiration nuit": sl.get("averageRespirationValue"),
         "Stress moyen": stats.get("averageStressLevel"),
     }
+    spo2 = call(g, "get_spo2_data", s)
+    row["SpO2 nuit (%)"] = find(spo2, "avgSleepSpO2") or find(spo2, "averageSpO2")
+    row["SpO2 min (%)"] = find(spo2, "lowestSpO2")
+    maxm = call(g, "get_max_metrics", s)
+    row["VO2max"] = find(maxm, "vo2MaxPreciseValue") or find(maxm, "vo2MaxValue")
+    ts = call(g, "get_training_status", s)
+    row["Statut entrainement"] = find(ts, "trainingStatusFeedbackPhrase") or find(ts, "trainingStatus")
+    row["Charge aigue"] = find(ts, "dailyTrainingLoadAcute")
+    row["Charge chronique"] = find(ts, "dailyTrainingLoadChronic")
+    row["Ratio charge"] = find(ts, "dailyAcuteChronicWorkloadRatio")
+    if not row["VO2max"]:
+        row["VO2max"] = find(ts, "vo2MaxPreciseValue") or find(ts, "vo2MaxValue")
+    for k in ("SpO2 nuit (%)", "SpO2 min (%)", "VO2max", "Charge aigue", "Charge chronique", "Ratio charge"):
+        try:
+            if row.get(k) is not None:
+                row[k] = round(float(row[k]), 2)
+        except (TypeError, ValueError):
+            row[k] = None
     return {k: v for k, v in row.items() if v not in (None, "", -1, -2)}
 
 
