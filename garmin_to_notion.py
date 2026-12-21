@@ -18,7 +18,7 @@ DB = os.environ["NOTION_DATABASE_ID"].replace("-", "").strip()
 NUM = ["VFC nuit (ms)", "VFC 7 j (ms)", "FC repos", "Score sommeil",
        "Sommeil (h)", "Profond (min)", "Paradoxal (min)", "Eveils (min)",
        "Body Battery reveil", "Disposition", "Respiration nuit", "Stress moyen",
-       "SpO2 nuit (%)", "SpO2 min (%)", "VO2max", "Charge aigue", "Charge chronique",
+       "SpO2 nuit (%)", "SpO2 min (%)", "VO2max", "VO2max course", "Charge aigue", "Charge chronique",
        "Ratio charge"]
 TXT = ["Statut VFC", "Niveau disposition", "Statut entrainement"]
 
@@ -125,15 +125,26 @@ def collect(g, day):
     row["SpO2 nuit (%)"] = find(spo2, "avgSleepSpO2") or find(spo2, "averageSpO2")
     row["SpO2 min (%)"] = find(spo2, "lowestSpO2")
     maxm = call(g, "get_max_metrics", s)
-    row["VO2max"] = find(maxm, "vo2MaxPreciseValue") or find(maxm, "vo2MaxValue")
+    cyc = find(maxm, "cycling")
+    gen = find(maxm, "generic")
+    row["VO2max"] = find(cyc, "vo2MaxPreciseValue") or find(cyc, "vo2MaxValue")
+    row["VO2max course"] = find(gen, "vo2MaxPreciseValue") or find(gen, "vo2MaxValue")
     ts = call(g, "get_training_status", s)
-    row["Statut entrainement"] = find(ts, "trainingStatusFeedbackPhrase") or find(ts, "trainingStatus")
+    st = find(ts, "trainingStatusFeedbackPhrase") or find(ts, "trainingStatus")
+    labels = {"PRODUCTIVE": "Productif", "MAINTAINING": "Maintien", "PEAKING": "Pic de forme",
+              "RECOVERY": "Recuperation", "UNPRODUCTIVE": "Improductif", "OVERREACHING": "Surcharge",
+              "DETRAINING": "Desentrainement", "STRAINED": "Sous tension"}
+    if isinstance(st, str):
+        base = st.split("_")[0].upper()
+        st = labels.get(base, st)
+    row["Statut entrainement"] = st
     row["Charge aigue"] = find(ts, "dailyTrainingLoadAcute")
     row["Charge chronique"] = find(ts, "dailyTrainingLoadChronic")
     row["Ratio charge"] = find(ts, "dailyAcuteChronicWorkloadRatio")
     if not row["VO2max"]:
-        row["VO2max"] = find(ts, "vo2MaxPreciseValue") or find(ts, "vo2MaxValue")
-    for k in ("SpO2 nuit (%)", "SpO2 min (%)", "VO2max", "Charge aigue", "Charge chronique", "Ratio charge"):
+        cyc2 = find(ts, "cycling")
+        row["VO2max"] = find(cyc2, "vo2MaxPreciseValue") or find(cyc2, "vo2MaxValue")
+    for k in ("SpO2 nuit (%)", "SpO2 min (%)", "VO2max", "VO2max course", "Charge aigue", "Charge chronique", "Ratio charge"):
         try:
             if row.get(k) is not None:
                 row[k] = round(float(row[k]), 2)
