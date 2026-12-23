@@ -19,7 +19,7 @@ NUM = ["VFC nuit (ms)", "VFC 7 j (ms)", "FC repos", "Score sommeil",
        "Sommeil (h)", "Profond (min)", "Paradoxal (min)", "Eveils (min)",
        "Body Battery reveil", "Disposition", "Respiration nuit", "Stress moyen",
        "SpO2 nuit (%)", "SpO2 min (%)", "VO2max", "VO2max course", "Charge aigue", "Charge chronique",
-       "Ratio charge"]
+       "Ratio charge", "Siestes (min)", "Sommeil total 24 h (h)"]
 TXT = ["Statut VFC", "Niveau disposition", "Statut entrainement"]
 
 
@@ -158,6 +158,25 @@ def collect(g, day):
         "Respiration nuit": sl.get("averageRespirationValue"),
         "Stress moyen": stats.get("averageStressLevel"),
     }
+    # Siestes : Garmin les compte a part (hors score de sommeil et hors VFC de la nuit)
+    nap = find(sleep, "napTimeSeconds")
+    if nap is None:
+        naps = find(sleep, "dailyNapDTOS") or find(sleep, "napList") or []
+        tot = 0
+        for n in naps if isinstance(naps, list) else []:
+            if isinstance(n, dict):
+                d = n.get("napTimeSec") or n.get("napTimeSeconds") or n.get("durationInSeconds")
+                if d is None and n.get("napStartTimestampGMT") and n.get("napEndTimestampGMT"):
+                    try:
+                        d = (dt.datetime.fromisoformat(str(n["napEndTimestampGMT"]).replace("Z", "")) -
+                             dt.datetime.fromisoformat(str(n["napStartTimestampGMT"]).replace("Z", ""))).total_seconds()
+                    except Exception:
+                        d = None
+                tot += d or 0
+        nap = tot or None
+    row["Siestes (min)"] = round(nap / 60) if nap else 0
+    main_h = (sl.get("sleepTimeSeconds") or 0) / 3600
+    row["Sommeil total 24 h (h)"] = round(main_h + (nap or 0) / 3600, 2) if (main_h or nap) else None
     spo2 = call(g, "get_spo2_data", s)
     row["SpO2 nuit (%)"] = find(spo2, "avgSleepSpO2") or find(spo2, "averageSpO2")
     row["SpO2 min (%)"] = find(spo2, "lowestSpO2")
