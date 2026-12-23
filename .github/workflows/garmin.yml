@@ -2,18 +2,29 @@ name: Garmin vers Notion
 
 on:
   schedule:
-    - cron: "35 14 * * *"    # 8 h 35 a Mexico, rattrapage si la montre s'est synchronisee tard
+    # Les synchros de 5 h 45 / 6 h 45 / 8 h 30 sont lancees par cron-job.org.
+    - cron: "35 14 * * *"    # 8 h 35 a Mexico, roue de secours si cron-job.org n'a pas marche
   workflow_dispatch:
     inputs:
       days:
         description: "Nombre de jours a recuperer"
         default: "2"
 
+concurrency:
+  group: garmin-sync
+  cancel-in-progress: false
+
 jobs:
   sync:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Recuperer le jeton Garmin du dernier passage
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.garminconnect
+          key: garmin-tokens-${{ github.run_id }}
+          restore-keys: garmin-tokens-
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -27,3 +38,9 @@ jobs:
           NOTION_DATABASE_ID: ${{ secrets.NOTION_DATABASE_ID }}
           DAYS: ${{ github.event.inputs.days || '2' }}
           TZ: America/Mexico_City
+      - name: Garder le jeton Garmin pour le prochain passage
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.garminconnect
+          key: garmin-tokens-${{ github.run_id }}
