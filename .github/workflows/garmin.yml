@@ -2,8 +2,6 @@ name: Garmin vers Notion
 
 on:
   schedule:
-    - cron: "40 11 * * 1-5"  # 5 h 40 a Mexico, lundi-vendredi (avant le rapport de 5 h 55)
-    - cron: "40 12 * * *"    # 6 h 40 a Mexico, tous les jours (avant le rapport de 6 h 55 le week-end)
     - cron: "35 14 * * *"    # 8 h 35 a Mexico, rattrapage si la montre s'est synchronisee tard
   workflow_dispatch:
     inputs:
