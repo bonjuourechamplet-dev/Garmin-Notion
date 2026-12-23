@@ -24,35 +24,72 @@ TXT = ["Statut VFC", "Niveau disposition", "Statut entrainement"]
 
 
 def login():
-    tokdir = pathlib.Path.home() / ".garminconnect"
-    tokdir.mkdir(exist_ok=True)
-    blob = "".join(os.environ.get("GARMIN_TOKENS", "").split())  # enleve retours a la ligne/espaces
-    print(f"[diag] secret GARMIN_TOKENS : {len(blob)} caracteres")
-    if "|" in blob:
-        name, b64 = blob.split("|", 1)
-        raw = base64.b64decode(b64 + "=" * (-len(b64) % 4))
-        (tokdir / name).write_bytes(raw)
-        try:
-            import json
-            data = json.loads(raw)
-            keys = list(data.keys()) if isinstance(data, dict) else type(data).__name__
-            print(f"[diag] jeton {name} : {len(raw)} octets, JSON valide, cles : {keys}")
-        except Exception as e:
-            print(f"[diag] jeton {name} : JSON INVALIDE ({e}) -> le secret a ete mal copie")
-    else:
-        print("[diag] pas de '|' dans le secret -> il est vide ou mal copie")
+    """Utilise d'abord le jeton garde en cache par GitHub (mis a jour a chaque passage),
+    sinon le secret GARMIN_TOKENS, sinon email/mot de passe."""
+    tokdir = pathlib.Path(os.environ.get("GARMIN_TOKEN_DIR", str(pathlib.Path.home() / ".garminconnect")))
+    tokdir.mkdir(parents=True, exist_ok=True)
+    cached = list(tokdir.glob("*.json"))
     email = os.environ.get("GARMIN_EMAIL") or None
     pwd = os.environ.get("GARMIN_PASSWORD") or None
-    g = Garmin(email, pwd)
-    try:
+
+    def from_secret():
+        blob = "".join(os.environ.get("GARMIN_TOKENS", "").split())
+        if "|" not in blob:
+            print("[diag] secret GARMIN_TOKENS vide ou mal copie")
+            return False
+        name, b64 = blob.split("|", 1)
+        (tokdir / name).write_bytes(base64.b64decode(b64 + "=" * (-len(b64) % 4)))
+        print(f"[diag] jeton charge depuis le secret GARMIN_TOKENS ({name})")
+        return True
+
+    attempts = []
+    if cached:
+        print(f"[diag] jeton trouve dans le cache : {[c.name for c in cached]}")
+        attempts.append("cache")
+    attempts.append("secret")
+    last = None
+    for src in attempts:
+        if src == "secret":
+            for c in tokdir.glob("*.json"):
+                c.unlink()
+            if not from_secret():
+                continue
+        g = Garmin(email, pwd)
+        try:
+            g.login(str(tokdir))
+            print(f"[diag] connexion Garmin OK (source : {src})")
+            save_tokens(g, tokdir)
+            return g
+        except Exception as e:
+            last = e
+            print(f"[diag] connexion refusee avec le jeton ({src}) : {type(e).__name__}: {e}")
+    if email and pwd:
+        for c in tokdir.glob("*.json"):
+            c.unlink()
+        g = Garmin(email, pwd)
         g.login(str(tokdir))
-    except Exception as e:
-        print(f"[diag] connexion Garmin refusee : {type(e).__name__}: {e}")
-        if not email:
-            print("[diag] le jeton n'a pas ete accepte et il n'y a pas d'email/mot de passe de secours")
-        raise
-    print("[diag] connexion Garmin OK")
-    return g
+        print("[diag] connexion Garmin OK (source : email/mot de passe)")
+        save_tokens(g, tokdir)
+        return g
+    print("[diag] aucun jeton valide : relance get_tokens.py et mets a jour le secret GARMIN_TOKENS")
+    raise last
+
+
+def save_tokens(g, tokdir):
+    """Force l'ecriture des jetons (eventuellement rafraichis) pour le prochain passage."""
+    for obj in (g, getattr(g, "client", None), getattr(g, "garth", None)):
+        if obj is None:
+            continue
+        for meth in ("save_tokens", "dump", "save"):
+            f = getattr(obj, meth, None)
+            if callable(f):
+                try:
+                    f(str(tokdir))
+                    print(f"[diag] jetons sauvegardes via {type(obj).__name__}.{meth}")
+                    return
+                except Exception:
+                    pass
+    print(f"[diag] jetons dans le dossier : {[c.name for c in tokdir.glob('*.json')]}")
 
 
 def safe(f, *a):
