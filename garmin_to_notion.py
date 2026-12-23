@@ -19,7 +19,7 @@ NUM = ["VFC nuit (ms)", "VFC 7 j (ms)", "FC repos", "Score sommeil",
        "Sommeil (h)", "Profond (min)", "Paradoxal (min)", "Eveils (min)",
        "Body Battery reveil", "Disposition", "Respiration nuit", "Stress moyen",
        "SpO2 nuit (%)", "SpO2 min (%)", "VO2max", "VO2max course", "Charge aigue", "Charge chronique",
-       "Ratio charge", "Siestes (min)", "Sommeil total 24 h (h)"]
+       "Ratio charge", "Siestes (min)", "Siestes estimees (min)", "Sommeil total 24 h (h)"]
 TXT = ["Statut VFC", "Niveau disposition", "Statut entrainement"]
 
 
@@ -134,6 +134,75 @@ def call(g, name, *a):
     return safe(f, *a) if f else None
 
 
+STRESS_MAX = 15      # stress <= 15 : niveau typique du sommeil (repos eveille souvent 15-25)
+MIN_BLOCK = 20       # duree minimale d'une sieste estimee (min)
+MAX_GAP = 7          # trou maximal entre deux mesures (min)
+
+
+def _ms(v):
+    if v is None:
+        return None
+    if isinstance(v, (int, float)):
+        return float(v)
+    try:
+        return dt.datetime.fromisoformat(str(v).replace("Z", "")).replace(
+            tzinfo=dt.timezone.utc).timestamp() * 1000
+    except Exception:
+        return None
+
+
+def estimate_naps(g, s, sl, rhr):
+    stress = call(g, "get_stress_data", s) or {}
+    pts = [(p[0], p[1]) for p in (stress.get("stressValuesArray") or [])
+           if isinstance(p, (list, tuple)) and len(p) >= 2 and p[0] and p[1] is not None]
+    if not pts:
+        return None
+    bb = []
+    for p in stress.get("bodyBatteryValuesArray") or []:
+        nums = [x for x in p[1:] if isinstance(x, (int, float))] if isinstance(p, (list, tuple)) else []
+        if p and nums:
+            bb.append((p[0], nums[0]))
+    hr = call(g, "get_heart_rates", s) or {}
+    hrs = [(p[0], p[1]) for p in (hr.get("heartRateValues") or [])
+           if isinstance(p, (list, tuple)) and len(p) >= 2 and p[1]]
+    n_start, n_end = _ms(sl.get("sleepStartTimestampGMT")), _ms(sl.get("sleepEndTimestampGMT"))
+
+    def daytime(ts):
+        if n_start and n_end and n_start - 30 * 60000 <= ts <= n_end + 10 * 60000:
+            return False                      # nuit principale (et ses bords)
+        h = dt.datetime.fromtimestamp(ts / 1000).hour
+        return 5 <= h < 21                    # pas la nuit suivante
+
+    blocks, cur = [], []
+    for ts, v in sorted(pts):
+        calm = 0 <= v <= STRESS_MAX and daytime(ts)
+        if calm and cur and (ts - cur[-1]) / 60000 <= MAX_GAP:
+            cur.append(ts)
+        else:
+            if len(cur) > 1:
+                blocks.append((cur[0], cur[-1]))
+            cur = [ts] if calm else []
+    if len(cur) > 1:
+        blocks.append((cur[0], cur[-1]))
+
+    total = 0
+    for a, b in blocks:
+        mins = (b - a) / 60000
+        if mins < MIN_BLOCK:
+            continue
+        inside = sorted(h for t, h in hrs if a <= t <= b)
+        if rhr and inside and inside[len(inside) // 2] > rhr + 10:
+            continue                          # FC trop haute : repos eveille
+        b0 = [l for t, l in bb if t <= a + 5 * 60000]
+        b1 = [l for t, l in bb if t <= b]
+        if b0 and b1 and b1[-1] - b0[-1] < 2:
+            continue                          # Body Battery qui ne remonte pas
+        hh = lambda t: dt.datetime.fromtimestamp(t / 1000).strftime("%H:%M")
+        print(f"  sieste estimee {hh(a)}-{hh(b)} ({round(mins)} min)")
+        total += mins
+    return round(total)
+
+
 def collect(g, day):
     s = day.isoformat()
     hrv = safe(g.get_hrv_data, s) or {}
@@ -175,8 +244,12 @@ def collect(g, day):
                 tot += d or 0
         nap = tot or None
     row["Siestes (min)"] = round(nap / 60) if nap else 0
+    # Siestes estimees : periodes calmes hors nuit (stress tres bas + FC proche du repos + Body Battery qui remonte)
+    est = estimate_naps(g, s, sl, row.get("FC repos"))
+    row["Siestes estimees (min)"] = est
     main_h = (sl.get("sleepTimeSeconds") or 0) / 3600
-    row["Sommeil total 24 h (h)"] = round(main_h + (nap or 0) / 3600, 2) if (main_h or nap) else None
+    extra_s = max(nap or 0, (est or 0) * 60)
+    row["Sommeil total 24 h (h)"] = round(main_h + extra_s / 3600, 2) if (main_h or extra_s) else None
     spo2 = call(g, "get_spo2_data", s)
     row["SpO2 nuit (%)"] = find(spo2, "avgSleepSpO2") or find(spo2, "averageSpO2")
     row["SpO2 min (%)"] = find(spo2, "lowestSpO2")
