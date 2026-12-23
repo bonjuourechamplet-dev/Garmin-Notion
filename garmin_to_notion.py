@@ -134,9 +134,11 @@ def call(g, name, *a):
     return safe(f, *a) if f else None
 
 
-STRESS_MAX = 15      # stress <= 15 : niveau typique du sommeil (repos eveille souvent 15-25)
+STRESS_FLOOR, STRESS_CEIL = 15, 25   # seuil "sommeil" borne entre ces valeurs
 MIN_BLOCK = 20       # duree minimale d'une sieste estimee (min)
 MAX_GAP = 7          # trou maximal entre deux mesures (min)
+MAX_SPIKES = 2       # mesures consecutives au-dessus du seuil tolerees (~6 min)
+SPIKE_CAP = 40       # au-dela, c'est un vrai reveil : la sieste s'arrete
 
 
 def _ms(v):
@@ -167,23 +169,35 @@ def estimate_naps(g, s, sl, rhr):
            if isinstance(p, (list, tuple)) and len(p) >= 2 and p[1]]
     n_start, n_end = _ms(sl.get("sleepStartTimestampGMT")), _ms(sl.get("sleepEndTimestampGMT"))
 
+    # Seuil personnalise : niveau de stress de TA nuit (85e centile), borne 15-25
+    night = sorted(v for t, v in pts if n_start and n_end and n_start <= t <= n_end and v >= 0)
+    thr = night[int(len(night) * 0.85)] if len(night) >= 20 else 20
+    thr = max(STRESS_FLOOR, min(STRESS_CEIL, thr))
+    print(f"  seuil de stress sommeil : {thr}")
+
     def daytime(ts):
         if n_start and n_end and n_start - 30 * 60000 <= ts <= n_end + 10 * 60000:
             return False                      # nuit principale (et ses bords)
         h = dt.datetime.fromtimestamp(ts / 1000).hour
         return 5 <= h < 21                    # pas la nuit suivante
 
-    blocks, cur = [], []
+    blocks, start, last_calm, last_ts, spikes = [], None, None, None, 0
     for ts, v in sorted(pts):
-        calm = 0 <= v <= STRESS_MAX and daytime(ts)
-        if calm and cur and (ts - cur[-1]) / 60000 <= MAX_GAP:
-            cur.append(ts)
+        ok_time = daytime(ts) and v >= 0
+        gap_ok = last_ts is not None and (ts - last_ts) / 60000 <= MAX_GAP
+        calm = ok_time and v <= thr
+        if start is not None and ok_time and gap_ok and (calm or (v <= SPIKE_CAP and spikes < MAX_SPIKES)):
+            if calm:
+                last_calm, spikes = ts, 0
+            else:
+                spikes += 1
         else:
-            if len(cur) > 1:
-                blocks.append((cur[0], cur[-1]))
-            cur = [ts] if calm else []
-    if len(cur) > 1:
-        blocks.append((cur[0], cur[-1]))
+            if start is not None and last_calm > start:
+                blocks.append((start, last_calm))
+            start, last_calm, spikes = (ts, ts, 0) if calm else (None, None, 0)
+        last_ts = ts
+    if start is not None and last_calm > start:
+        blocks.append((start, last_calm))
 
     total = 0
     for a, b in blocks:
@@ -191,7 +205,7 @@ def estimate_naps(g, s, sl, rhr):
         if mins < MIN_BLOCK:
             continue
         inside = sorted(h for t, h in hrs if a <= t <= b)
-        if rhr and inside and inside[len(inside) // 2] > rhr + 10:
+        if rhr and inside and inside[len(inside) // 2] > rhr + 12:
             continue                          # FC trop haute : repos eveille
         b0 = [l for t, l in bb if t <= a + 5 * 60000]
         b1 = [l for t, l in bb if t <= b]
