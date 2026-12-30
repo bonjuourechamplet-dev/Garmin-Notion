@@ -20,7 +20,8 @@ NUM = ["VFC nuit (ms)", "VFC 7 j (ms)", "FC repos", "Score sommeil",
        "Body Battery reveil", "Disposition", "Respiration nuit", "Stress moyen",
        "SpO2 nuit (%)", "SpO2 min (%)", "VO2max", "VO2max course", "Charge aigue", "Charge chronique",
        "Ratio charge", "Siestes (min)", "Siestes estimees (min)", "Sommeil total 24 h (h)",
-       "Calories totales", "Calories actives", "Calories repos"]
+       "Calories totales", "Calories actives", "Calories repos",
+       "Poids (kg)", "Temp. cutanee ecart (C)"]
 TXT = ["Statut VFC", "Niveau disposition", "Statut entrainement"]
 
 
@@ -269,6 +270,22 @@ def collect(g, day):
     main_h = (sl.get("sleepTimeSeconds") or 0) / 3600
     extra_s = max(nap or 0, (est or 0) * 60)
     row["Sommeil total 24 h (h)"] = round(main_h + extra_s / 3600, 2) if (main_h or extra_s) else None
+    # Temperature cutanee : ecart a ta normale pendant la nuit (hausse = signe precoce de maladie)
+    skin = find(sleep, "avgSkinTempDeviationC")
+    if skin is None:
+        skin = find(sleep, "skinTempDeviation") or find(sleep, "avgSkinTempDeviation")
+    if skin is None and day == dt.date.today():
+        keys = sorted({k for k in str(list(sleep.keys())).split("'") if "kin" in k})
+        print(f"  [diag] temperature cutanee introuvable dans le sommeil (cles : {keys})")
+    row["Temp. cutanee ecart (C)"] = round(float(skin), 2) if skin is not None else None
+    # Poids : seulement les jours ou tu t'es pese (Garmin Connect / balance)
+    bc = call(g, "get_body_composition", s)
+    w = None
+    for e in (bc or {}).get("dateWeightList") or []:
+        if isinstance(e, dict) and e.get("weight"):
+            w = e["weight"]
+    if w:
+        row["Poids (kg)"] = round(w / 1000 if w > 1000 else w, 1)
     spo2 = call(g, "get_spo2_data", s)
     row["SpO2 nuit (%)"] = find(spo2, "avgSleepSpO2") or find(spo2, "averageSpO2")
     row["SpO2 min (%)"] = find(spo2, "lowestSpO2")
