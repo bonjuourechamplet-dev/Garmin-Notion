@@ -248,34 +248,26 @@ def keys_like(obj, word, depth=0, out=None):
 
 def skin_temps(g, start, end):
     """Temperature cutanee nocturne (moyenne de la nuit, en C) par date, via sleep-service/stats.
-    Interroge par tranches de 28 jours."""
-    out = {}
-    d0 = start
-    while d0 <= end:
-        d1 = min(end, d0 + dt.timedelta(days=27))
-        url = f"/sleep-service/stats/sleep/daily/{d0.isoformat()}/{d1.isoformat()}"
+    Un appel par jour (la reponse sur plusieurs jours n'a pas le format attendu)."""
+    import json
+    out, shown = {}, False
+    d = start
+    while d <= end:
+        s = d.isoformat()
         try:
-            data = g.connectapi(url)
+            data = g.connectapi(f"/sleep-service/stats/sleep/daily/{s}/{s}")
         except Exception as e:
-            print(f"  [diag] temperature cutanee : {url} -> {type(e).__name__}")
             data = None
-
-        def walk(o, depth=0):
-            if depth > 6 or o is None:
-                return
-            if isinstance(o, dict):
-                day = o.get("calendarDate")
-                if day:
-                    r = find_like(o, ["skintempc"]) or find_like(o, ["averageskintempc"])
-                    if r and r[1] not in (None, 0):
-                        out[str(day)[:10]] = round(float(r[1]), 2)
-                for v in o.values():
-                    walk(v, depth + 1)
-            elif isinstance(o, list):
-                for v in o:
-                    walk(v, depth + 1)
-        walk(data)
-        d0 = d1 + dt.timedelta(days=1)
+            if not shown:
+                print(f"  [diag] temperature cutanee {s} -> {type(e).__name__}")
+                shown = True
+        if data and not shown and d == end:
+            print(f"  [diag] exemple de reponse : {json.dumps(data)[:600]}")
+            shown = True
+        r = find_like(data, ["skintempc"]) if data else None
+        if r and r[1]:
+            out[s] = round(float(r[1]), 2)
+        d += dt.timedelta(days=1)
     print(f"  [diag] temperature cutanee : {len(out)} nuit(s) trouvee(s)")
     return out
 
