@@ -219,7 +219,63 @@ def estimate_naps(g, s, sl, rhr):
     return round(total)
 
 
-def collect(g, day):
+def find_like(obj, words, depth=0, path=""):
+    """Premiere valeur numerique dont le nom de cle contient tous les mots (sans casse)."""
+    if depth > 8 or obj is None:
+        return None
+    items = obj.items() if isinstance(obj, dict) else enumerate(obj) if isinstance(obj, list) else []
+    for k, v in items:
+        if isinstance(k, str) and all(w in k.lower() for w in words) and isinstance(v, (int, float)) \
+                and not isinstance(v, bool):
+            return k, v
+        r = find_like(v, words, depth + 1)
+        if r:
+            return r
+    return None
+
+
+def keys_like(obj, word, depth=0, out=None):
+    out = set() if out is None else out
+    if depth > 8 or obj is None:
+        return out
+    items = obj.items() if isinstance(obj, dict) else enumerate(obj) if isinstance(obj, list) else []
+    for k, v in items:
+        if isinstance(k, str) and word in k.lower():
+            out.add(k)
+        keys_like(v, word, depth + 1, out)
+    return out
+
+
+def skin_temp(g, s, sleep, verbose=False):
+    """Cherche l'ecart de temperature cutanee dans le sommeil puis dans quelques autres services Garmin."""
+    sources = [("sommeil", sleep)]
+    name = getattr(g, "display_name", None) or ""
+    for url, params in [
+        (f"/wellness-service/wellness/daily/skinTemp/{s}", None),
+        (f"/wellness-service/wellness/dailySkinTemp/{name}", {"date": s}),
+        (f"/sleep-service/stats/sleep/daily/{s}/{s}", None),
+        (f"/metrics-service/metrics/skintemp/{s}/{s}", None),
+    ] if verbose else []:
+        try:
+            sources.append((url, g.connectapi(url, params=params)))
+        except Exception as e:
+            if verbose:
+                print(f"  [diag] {url} -> {type(e).__name__}")
+    for label, data in sources:
+        for words in (["skintemp", "deviation"], ["skintemp", "avg"], ["temperature", "deviation"]):
+            r = find_like(data, words)
+            if r:
+                if verbose:
+                    print(f"  [diag] temperature cutanee trouvee : {label} -> {r[0]} = {r[1]}")
+                return round(float(r[1]), 2)
+    if verbose:
+        for label, data in sources:
+            ks = sorted(keys_like(data, "temp"))
+            print(f"  [diag] {label} : cles 'temp' = {ks[:15]}")
+    return None
+
+
+def collect(g, day, i_day=1):
     s = day.isoformat()
     hrv = safe(g.get_hrv_data, s) or {}
     sleep = safe(g.get_sleep_data, s) or {}
@@ -271,13 +327,7 @@ def collect(g, day):
     extra_s = max(nap or 0, (est or 0) * 60)
     row["Sommeil total 24 h (h)"] = round(main_h + extra_s / 3600, 2) if (main_h or extra_s) else None
     # Temperature cutanee : ecart a ta normale pendant la nuit (hausse = signe precoce de maladie)
-    skin = find(sleep, "avgSkinTempDeviationC")
-    if skin is None:
-        skin = find(sleep, "skinTempDeviation") or find(sleep, "avgSkinTempDeviation")
-    if skin is None and day == dt.date.today():
-        keys = sorted({k for k in str(list(sleep.keys())).split("'") if "kin" in k})
-        print(f"  [diag] temperature cutanee introuvable dans le sommeil (cles : {keys})")
-    row["Temp. cutanee ecart (C)"] = round(float(skin), 2) if skin is not None else None
+    row["Temp. cutanee ecart (C)"] = skin_temp(g, s, sleep, verbose=(i_day == 0))
     # Poids : seulement les jours ou tu t'es pese (Garmin Connect / balance)
     bc = call(g, "get_body_composition", s)
     w = None
@@ -353,7 +403,7 @@ def main():
     ok = 0
     for i in range(days):
         day = today - dt.timedelta(days=i)
-        row = collect(g, day)
+        row = collect(g, day, i)
         print(day, row)
         if row:
             upsert(title, day, row)
