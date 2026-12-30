@@ -21,8 +21,10 @@ NUM = ["VFC nuit (ms)", "VFC 7 j (ms)", "FC repos", "Score sommeil",
        "SpO2 nuit (%)", "SpO2 min (%)", "VO2max", "VO2max course", "Charge aigue", "Charge chronique",
        "Ratio charge", "Siestes (min)", "Siestes estimees (min)", "Sommeil total 24 h (h)",
        "Calories totales", "Calories actives", "Calories repos",
-       "Poids (kg)", "Temp. cutanee (C)", "Temp. cutanee ecart (C)"]
-TXT = ["Statut VFC", "Niveau disposition", "Statut entrainement"]
+       "Poids (kg)",
+       "VFC normale min (ms)", "VFC normale max (ms)", "Temps recup Garmin (h)",
+       "Stress eleve (min)", "Body Battery min"]
+TXT = ["Statut VFC", "Niveau disposition", "Statut entrainement", "Coucher", "Lever"]
 
 
 def login():
@@ -246,32 +248,6 @@ def keys_like(obj, word, depth=0, out=None):
     return out
 
 
-def skin_temps(g, start, end):
-    """Temperature cutanee nocturne (moyenne de la nuit, en C) par date, via sleep-service/stats.
-    Un appel par jour (la reponse sur plusieurs jours n'a pas le format attendu)."""
-    import json
-    out, shown = {}, False
-    d = start
-    while d <= end:
-        s = d.isoformat()
-        try:
-            data = g.connectapi(f"/sleep-service/stats/sleep/daily/{s}/{s}")
-        except Exception as e:
-            data = None
-            if not shown:
-                print(f"  [diag] temperature cutanee {s} -> {type(e).__name__}")
-                shown = True
-        if data and not shown and d == end:
-            print(f"  [diag] exemple de reponse : {json.dumps(data)[:600]}")
-            shown = True
-        r = find_like(data, ["skintempc"]) if data else None
-        if r and r[1]:
-            out[s] = round(float(r[1]), 2)
-        d += dt.timedelta(days=1)
-    print(f"  [diag] temperature cutanee : {len(out)} nuit(s) trouvee(s)")
-    return out
-
-
 def collect(g, day, i_day=1):
     s = day.isoformat()
     hrv = safe(g.get_hrv_data, s) or {}
@@ -323,6 +299,23 @@ def collect(g, day, i_day=1):
     main_h = (sl.get("sleepTimeSeconds") or 0) / 3600
     extra_s = max(nap or 0, (est or 0) * 60)
     row["Sommeil total 24 h (h)"] = round(main_h + extra_s / 3600, 2) if (main_h or extra_s) else None
+    # Horaires de la nuit (regularite du coucher)
+    for col, key in (("Coucher", "sleepStartTimestampLocal"), ("Lever", "sleepEndTimestampLocal")):
+        ts = sl.get(key)
+        if isinstance(ts, (int, float)) and ts > 0:
+            row[col] = dt.datetime.fromtimestamp(ts / 1000, dt.timezone.utc).strftime("%H:%M")
+    # Ta plage de VFC "normale" selon Garmin (pour savoir si la VFC de la nuit est dedans)
+    row["VFC normale min (ms)"] = dig(hrv, "hrvSummary", "baseline", "balancedLow")
+    row["VFC normale max (ms)"] = dig(hrv, "hrvSummary", "baseline", "balancedUpper")
+    # Temps de recuperation conseille par Garmin (minutes -> heures)
+    rt = find(ready, "recoveryTime")
+    if isinstance(rt, (int, float)) and rt >= 0:
+        row["Temps recup Garmin (h)"] = round(rt / 60, 1)
+    # Stress de la journee et Body Battery le plus bas (charge hors sport : travail, transports)
+    hs = stats.get("highStressDuration")
+    if isinstance(hs, (int, float)):
+        row["Stress eleve (min)"] = round(hs / 60)
+    row["Body Battery min"] = stats.get("bodyBatteryLowestValue")
     # Poids : seulement les jours ou tu t'es pese (Garmin Connect / balance)
     bc = call(g, "get_body_composition", s)
     w = None
@@ -330,7 +323,9 @@ def collect(g, day, i_day=1):
         if isinstance(e, dict) and e.get("weight"):
             w = e["weight"]
     if w:
-        row["Poids (kg)"] = round(w / 1000 if w > 1000 else w, 1)
+        row["Poids (kg)",
+       "VFC normale min (ms)", "VFC normale max (ms)", "Temps recup Garmin (h)",
+       "Stress eleve (min)", "Body Battery min"] = round(w / 1000 if w > 1000 else w, 1)
     spo2 = call(g, "get_spo2_data", s)
     row["SpO2 nuit (%)"] = find(spo2, "avgSleepSpO2") or find(spo2, "averageSpO2")
     row["SpO2 min (%)"] = find(spo2, "lowestSpO2")
@@ -396,18 +391,9 @@ def main():
     days = int(os.environ.get("DAYS", "2"))
     today = dt.date.today()
     ok = 0
-    # Temperature cutanee : on prend 28 jours de plus pour calculer ta normale
-    temps = skin_temps(g, today - dt.timedelta(days=days + 28), today)
     for i in range(days):
         day = today - dt.timedelta(days=i)
         row = collect(g, day, i)
-        t = temps.get(day.isoformat())
-        if t is not None:
-            row["Temp. cutanee (C)"] = t
-            base = [v for k, v in temps.items()
-                    if (day - dt.timedelta(days=28)).isoformat() <= k < day.isoformat()]
-            if len(base) >= 5:
-                row["Temp. cutanee ecart (C)"] = round(t - sum(base) / len(base), 2)
         print(day, row)
         if row:
             upsert(title, day, row)
