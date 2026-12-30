@@ -19,7 +19,8 @@ NUM = ["VFC nuit (ms)", "VFC 7 j (ms)", "FC repos", "Score sommeil",
        "Sommeil (h)", "Profond (min)", "Paradoxal (min)", "Eveils (min)",
        "Body Battery reveil", "Disposition", "Respiration nuit", "Stress moyen",
        "SpO2 nuit (%)", "SpO2 min (%)", "VO2max", "VO2max course", "Charge aigue", "Charge chronique",
-       "Ratio charge", "Siestes (min)", "Siestes estimees (min)", "Sommeil total 24 h (h)"]
+       "Ratio charge", "Siestes (min)", "Siestes estimees (min)", "Sommeil total 24 h (h)",
+       "Calories totales", "Calories actives", "Calories repos"]
 TXT = ["Statut VFC", "Niveau disposition", "Statut entrainement"]
 
 
@@ -240,6 +241,10 @@ def collect(g, day):
         "Niveau disposition": dig(ready, "level"),
         "Respiration nuit": sl.get("averageRespirationValue"),
         "Stress moyen": stats.get("averageStressLevel"),
+        # Depense energetique de la journee (la ligne de la veille est completee le lendemain)
+        "Calories totales": stats.get("totalKilocalories"),
+        "Calories actives": stats.get("activeKilocalories"),
+        "Calories repos": stats.get("bmrKilocalories"),
     }
     # Siestes : Garmin les compte a part (hors score de sommeil et hors VFC de la nuit)
     nap = find(sleep, "napTimeSeconds")
