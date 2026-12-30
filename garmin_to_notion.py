@@ -21,7 +21,7 @@ NUM = ["VFC nuit (ms)", "VFC 7 j (ms)", "FC repos", "Score sommeil",
        "SpO2 nuit (%)", "SpO2 min (%)", "VO2max", "VO2max course", "Charge aigue", "Charge chronique",
        "Ratio charge", "Siestes (min)", "Siestes estimees (min)", "Sommeil total 24 h (h)",
        "Calories totales", "Calories actives", "Calories repos",
-       "Poids (kg)", "Temp. cutanee ecart (C)"]
+       "Poids (kg)", "Temp. cutanee (C)", "Temp. cutanee ecart (C)"]
 TXT = ["Statut VFC", "Niveau disposition", "Statut entrainement"]
 
 
@@ -246,33 +246,38 @@ def keys_like(obj, word, depth=0, out=None):
     return out
 
 
-def skin_temp(g, s, sleep, verbose=False):
-    """Cherche l'ecart de temperature cutanee dans le sommeil puis dans quelques autres services Garmin."""
-    sources = [("sommeil", sleep)]
-    name = getattr(g, "display_name", None) or ""
-    for url, params in [
-        (f"/wellness-service/wellness/daily/skinTemp/{s}", None),
-        (f"/wellness-service/wellness/dailySkinTemp/{name}", {"date": s}),
-        (f"/sleep-service/stats/sleep/daily/{s}/{s}", None),
-        (f"/metrics-service/metrics/skintemp/{s}/{s}", None),
-    ] if verbose else []:
+def skin_temps(g, start, end):
+    """Temperature cutanee nocturne (moyenne de la nuit, en C) par date, via sleep-service/stats.
+    Interroge par tranches de 28 jours."""
+    out = {}
+    d0 = start
+    while d0 <= end:
+        d1 = min(end, d0 + dt.timedelta(days=27))
+        url = f"/sleep-service/stats/sleep/daily/{d0.isoformat()}/{d1.isoformat()}"
         try:
-            sources.append((url, g.connectapi(url, params=params)))
+            data = g.connectapi(url)
         except Exception as e:
-            if verbose:
-                print(f"  [diag] {url} -> {type(e).__name__}")
-    for label, data in sources:
-        for words in (["skintemp", "deviation"], ["skintemp", "avg"], ["temperature", "deviation"]):
-            r = find_like(data, words)
-            if r:
-                if verbose:
-                    print(f"  [diag] temperature cutanee trouvee : {label} -> {r[0]} = {r[1]}")
-                return round(float(r[1]), 2)
-    if verbose:
-        for label, data in sources:
-            ks = sorted(keys_like(data, "temp"))
-            print(f"  [diag] {label} : cles 'temp' = {ks[:15]}")
-    return None
+            print(f"  [diag] temperature cutanee : {url} -> {type(e).__name__}")
+            data = None
+
+        def walk(o, depth=0):
+            if depth > 6 or o is None:
+                return
+            if isinstance(o, dict):
+                day = o.get("calendarDate")
+                if day:
+                    r = find_like(o, ["skintempc"]) or find_like(o, ["averageskintempc"])
+                    if r and r[1] not in (None, 0):
+                        out[str(day)[:10]] = round(float(r[1]), 2)
+                for v in o.values():
+                    walk(v, depth + 1)
+            elif isinstance(o, list):
+                for v in o:
+                    walk(v, depth + 1)
+        walk(data)
+        d0 = d1 + dt.timedelta(days=1)
+    print(f"  [diag] temperature cutanee : {len(out)} nuit(s) trouvee(s)")
+    return out
 
 
 def collect(g, day, i_day=1):
@@ -326,8 +331,6 @@ def collect(g, day, i_day=1):
     main_h = (sl.get("sleepTimeSeconds") or 0) / 3600
     extra_s = max(nap or 0, (est or 0) * 60)
     row["Sommeil total 24 h (h)"] = round(main_h + extra_s / 3600, 2) if (main_h or extra_s) else None
-    # Temperature cutanee : ecart a ta normale pendant la nuit (hausse = signe precoce de maladie)
-    row["Temp. cutanee ecart (C)"] = skin_temp(g, s, sleep, verbose=(i_day == 0))
     # Poids : seulement les jours ou tu t'es pese (Garmin Connect / balance)
     bc = call(g, "get_body_composition", s)
     w = None
@@ -401,9 +404,18 @@ def main():
     days = int(os.environ.get("DAYS", "2"))
     today = dt.date.today()
     ok = 0
+    # Temperature cutanee : on prend 28 jours de plus pour calculer ta normale
+    temps = skin_temps(g, today - dt.timedelta(days=days + 28), today)
     for i in range(days):
         day = today - dt.timedelta(days=i)
         row = collect(g, day, i)
+        t = temps.get(day.isoformat())
+        if t is not None:
+            row["Temp. cutanee (C)"] = t
+            base = [v for k, v in temps.items()
+                    if (day - dt.timedelta(days=28)).isoformat() <= k < day.isoformat()]
+            if len(base) >= 5:
+                row["Temp. cutanee ecart (C)"] = round(t - sum(base) / len(base), 2)
         print(day, row)
         if row:
             upsert(title, day, row)
