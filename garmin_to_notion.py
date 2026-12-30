@@ -323,9 +323,7 @@ def collect(g, day, i_day=1):
         if isinstance(e, dict) and e.get("weight"):
             w = e["weight"]
     if w:
-        row["Poids (kg)",
-       "VFC normale min (ms)", "VFC normale max (ms)", "Temps recup Garmin (h)",
-       "Stress eleve (min)", "Body Battery min"] = round(w / 1000 if w > 1000 else w, 1)
+        row["Poids (kg)"] = round(w / 1000 if w > 1000 else w, 1)
     spo2 = call(g, "get_spo2_data", s)
     row["SpO2 nuit (%)"] = find(spo2, "avgSleepSpO2") or find(spo2, "averageSpO2")
     row["SpO2 min (%)"] = find(spo2, "lowestSpO2")
